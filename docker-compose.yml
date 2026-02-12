@@ -1,0 +1,101 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: codeexec-postgres
+    environment:
+      POSTGRES_DB: codeexec
+      POSTGRES_USER: codeexec
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - codeexec-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U codeexec"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: codeexec-redis
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    networks:
+      - codeexec-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: ./api-server
+      dockerfile: Dockerfile
+    container_name: codeexec-api
+    ports:
+      - "${API_PORT:-3000}:3000"
+    environment:
+      API_PORT: 3000
+      API_HOST: 0.0.0.0
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: codeexec
+      DB_USER: codeexec
+      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - codeexec-network
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    container_name: codeexec-worker
+    environment:
+      WORKER_ID: worker-1
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: codeexec
+      DB_USER: codeexec
+      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      WORK_DIR: /tmp/codeexec
+      EXECUTION_TIMEOUT_SECONDS: 10
+      MEMORY_LIMIT_MB: 128
+      CPU_SHARES: 256
+      PIDS_LIMIT: 64
+      QUEUE_NAME: code_execution_queue
+      POLL_INTERVAL_MS: 1000
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - worker_temp:/tmp/codeexec
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - codeexec-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+  worker_temp:
+    driver: local
+
+networks:
+  codeexec-network:
+    driver: bridge
